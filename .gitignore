@@ -1,0 +1,51 @@
+# ============================================
+# Xilinx Vivado Generated Files
+# ============================================
+.Xil/
+*.cache/
+*.gen/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+vivado.log
+vivado.jou
+vivado_*.str
+vivado_*.backup.log
+ip_upgrade.log
+dfx_runtime.txt
+*.dcp
+*.wdb
+*.wdf
+
+# ============================================
+# Vitis Generated / BSP Files
+# ============================================
+.rigel_lopper/
+_ide/.metadata/
+**/bsp/libsrc/
+**/bsp/*.cmake
+**/logs/
+**/*.bit
+**/*.mmi
+**/*.elf
+**/*.o
+**/*.d
+Debug/
+Release/
+
+# ============================================
+# OS / Editor Files
+# ============================================
+Thumbs.db
+Desktop.ini
+*.lnk
+.DS_Store
+._*
+.vscode/
+.idea/
+
+# ============================================
+# Stale / Broken Directories
+# ============================================
+UsersAnujcnn_acceleratoritis_workspace/
