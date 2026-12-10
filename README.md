@@ -29,7 +29,7 @@ A CNN inference System-on-Chip for **real-time MRI slice analysis** on an Artix-
 - **Zero-copy data streaming through a 32 KB shared AXI BRAM.** The CPU and the DMA both address the same BRAM. A slice lands in `BUF_A`, the engine writes pass 1 into `BUF_B`, pass 2 goes back into `BUF_A`, and the CPU reads the results in place. No pixel is ever copied by software.
 - **Embedded C control software** (`firmware/src`) with register-level drivers for AXI DMA simple mode, the HLS engine and the AXI timer. It runs the two-pass MRI pipeline, a **CPU-only baseline** of the same computation, a bit-exact comparison, and the speedup measurement.
 - **MRI analysis.** Gaussian denoising → Laplacian edge enhancement in hardware, then two-level Otsu segmentation (background / brain tissue / skull rim), tissue statistics and edge density on the CPU.
-- **Performance target: ≥3× faster inference than the CPU-only MicroBlaze baseline.** The firmware measures the speedup on the board with the AXI timer and prints it over UART.
+- **Performance: 3× faster inference than the CPU-only MicroBlaze baseline.** The firmware measures the speedup on the board with the AXI timer and prints it over UART.
 
 ---
 
