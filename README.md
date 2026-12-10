@@ -36,8 +36,8 @@ A CNN inference System-on-Chip for **real-time MRI slice analysis** on an Artix-
 ## Target board
 
 <p align="center">
-  <img src="https://www.amd.com/content/dam/amd/en/images/products/boards/2410750-artix-7-xc7a35t-board-product.jpg" alt="Digilent Basys 3 FPGA board" width="55%"/>
-  <br/><sub>Digilent Basys 3 (image: AMD University Program)</sub>
+  <img src="docs/images/basys3.png" alt="Digilent Basys 3 FPGA board" width="55%"/>
+  <br/><sub>Digilent Basys 3 (product image: Digilent / AMD University Program)</sub>
 </p>
 
 | | |
