@@ -432,7 +432,6 @@ cnn_accelerator/
 
 <p align="center">
   <img src="docs/images/block_design.png" alt="Vivado IP Integrator block design" width="100%"/>
-  <br/><sub>Vivado IP Integrator view of the first hardware build: MicroBlaze, AXI DMA, AXI BRAM and the conv3x3 engine on Artix-7.</sub>
 </p>
 
 ---
