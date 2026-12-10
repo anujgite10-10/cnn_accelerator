@@ -33,6 +33,23 @@ A CNN inference System-on-Chip for **real-time MRI slice analysis** on an Artix-
 
 ---
 
+## Target board
+
+<p align="center">
+  <img src="https://www.amd.com/content/dam/amd/en/images/products/boards/2410750-artix-7-xc7a35t-board-product.jpg" alt="Digilent Basys 3 FPGA board" width="55%"/>
+  <br/><sub>Digilent Basys 3 (image: AMD University Program)</sub>
+</p>
+
+| | |
+|---|---|
+| Board | Digilent Basys 3 |
+| FPGA | AMD/Xilinx Artix-7 `xc7a35tcpg236-1` |
+| Clock | 100 MHz on-board oscillator (W5) |
+| Reset | Centre push button BTNC (U18) |
+| Console | USB-UART bridge (B18/A18), 115200 8N1, shared micro-USB with JTAG |
+
+---
+
 ## System architecture
 
 ```mermaid
