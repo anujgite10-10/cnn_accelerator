@@ -2,11 +2,11 @@
 
 <p align="center">
   <b>Vitis HLS 3×3 convolution + ReLU engine · MicroBlaze · AXI DMA zero-copy streaming · 32 KB shared AXI BRAM</b><br/>
-  AMD/Xilinx Artix-7 <code>xc7a50tcpg236-1</code> · 100 MHz
+  Digilent Basys 3 · AMD/Xilinx Artix-7 <code>xc7a35tcpg236-1</code> · 100 MHz
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/FPGA-Artix--7%20xc7a50t-000000?style=for-the-badge" alt="FPGA"/>
+  <img src="https://img.shields.io/badge/FPGA-Basys%203%20%C2%B7%20Artix--7%20xc7a35t-000000?style=for-the-badge" alt="FPGA"/>
   <img src="https://img.shields.io/badge/HLS-Vitis%20HLS-000000?style=for-the-badge" alt="Vitis HLS"/>
   <img src="https://img.shields.io/badge/CPU-MicroBlaze-000000?style=for-the-badge" alt="MicroBlaze"/>
   <img src="https://img.shields.io/badge/Bus-AXI4--Stream%20%7C%20AXI4--Lite-000000?style=for-the-badge" alt="AXI"/>
@@ -38,7 +38,7 @@ A CNN inference System-on-Chip for **real-time MRI slice analysis** on an Artix-
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','secondaryColor':'#ffffff','tertiaryColor':'#ffffff','lineColor':'#a0a0a0','textColor':'#ffffff','clusterBkg':'#474747','clusterBorder':'#2b2b2b','edgeLabelBackground':'#474747','fontFamily':'Arial','fontSize':'13px'}}}%%
 flowchart TB
-    subgraph SOC["MRI CNN SoC · Artix-7 xc7a50tcpg236-1 · 100 MHz"]
+    subgraph SOC["MRI CNN SoC · Basys 3 · Artix-7 xc7a35tcpg236-1 · 100 MHz"]
         direction TB
         CLK["Clocking Wizard<br/>100 MHz · proc_sys_reset"]
         MB["MicroBlaze<br/>HW multiplier · barrel shifter"]
@@ -354,11 +354,11 @@ This also regenerates `firmware/src/mri_slice.h`, so the board runs on the same 
 vitis-run --mode hls --tcl hls/run_hls.tcl   # or: vitis_hls -f hls/run_hls.tcl
 ```
 
-This runs csim, csynth at 100 MHz on `xc7a50tcpg236-1`, cosim, and exports the IP to `build/hls/ip_repo/`.
+This runs csim, csynth at 100 MHz on `xc7a35tcpg236-1`, cosim, and exports the IP to `build/hls/ip_repo/`.
 
 ### 3. Hardware (Vivado)
 
-1. Check the pins in `constraints/mri_soc_pins.xdc` against your board's master XDC (clock, reset button, USB-UART).
+1. Pins in `constraints/mri_soc_pins.xdc` are set for the Basys 3: 100 MHz clock W5, centre button U18 (reset), USB-UART B18/A18.
 2. Run:
 
 ```bash
@@ -377,7 +377,7 @@ This creates the standalone platform from the `.xsa` and builds `mri_app.elf` fr
 
 ### 5. Run on the board
 
-Program the bitstream, download `mri_app.elf` to `microblaze_0`, and open a serial terminal at 115200 8N1.
+Connect the Basys 3 over its micro-USB port (JTAG + UART), program the bitstream, download `mri_app.elf` to `microblaze_0`, and open a serial terminal at 115200 8N1.
 
 ---
 
