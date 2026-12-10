@@ -159,25 +159,27 @@ out = min(255, max(acc, 0) >> shift)              ReLU, shift, saturate to uint8
 ## Zero-copy data flow
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','lineColor':'#555555','actorBkg':'#ffffff','actorBorder':'#000000','actorTextColor':'#000000','signalColor':'#333333','signalTextColor':'#000000','noteBkgColor':'#474747','noteTextColor':'#ffffff','noteBorderColor':'#2b2b2b','activationBkgColor':'#d0d0d0','activationBorderColor':'#000000','sequenceNumberColor':'#ffffff','fontFamily':'Arial'}}}%%
+%%{init: {'theme':'base','themeVariables':{'primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','lineColor':'#555555','actorBkg':'#ffffff','actorBorder':'#000000','actorTextColor':'#000000','signalColor':'#d0d0d0','signalTextColor':'#ffffff','noteBkgColor':'#2b2b2b','noteTextColor':'#ffffff','noteBorderColor':'#2b2b2b','activationBkgColor':'#d0d0d0','activationBorderColor':'#000000','sequenceNumberColor':'#000000','fontFamily':'Arial'}}}%%
 sequenceDiagram
     autonumber
     participant CPU as MicroBlaze firmware
     participant BRAM as Shared BRAM 32 KB
     participant DMA as AXI DMA
     participant ENG as conv3x3_relu
-    Note over CPU,BRAM: frame lands in BUF_A (no copy afterwards)
-    CPU->>ENG: width, height, Gaussian kernel, shift, bias
-    CPU->>DMA: S2MM_DA = BUF_B, S2MM_LENGTH = 16 KB
-    CPU->>ENG: ap_start
-    CPU->>DMA: MM2S_SA = BUF_A, MM2S_LENGTH = 16 KB
-    DMA->>BRAM: burst read BUF_A
-    DMA->>ENG: 4096 beats over AXI4-Stream
-    ENG->>DMA: 4096 beats, TLAST on last
-    DMA->>BRAM: burst write BUF_B
-    DMA-->>CPU: S2MM IOC (pass 1 done)
-    Note over CPU,ENG: pass 2 reuses the buffers in place: BUF_B to Laplacian to BUF_A
-    CPU->>BRAM: read BUF_B and BUF_A directly for analysis
+    rect rgb(71, 71, 71)
+        Note over CPU,BRAM: frame lands in BUF_A (no copy afterwards)
+        CPU->>ENG: width, height, Gaussian kernel, shift, bias
+        CPU->>DMA: S2MM_DA = BUF_B, S2MM_LENGTH = 16 KB
+        CPU->>ENG: ap_start
+        CPU->>DMA: MM2S_SA = BUF_A, MM2S_LENGTH = 16 KB
+        DMA->>BRAM: burst read BUF_A
+        DMA->>ENG: 4096 beats over AXI4-Stream
+        ENG->>DMA: 4096 beats, TLAST on last
+        DMA->>BRAM: burst write BUF_B
+        DMA-->>CPU: S2MM IOC (pass 1 done)
+        Note over CPU,ENG: pass 2 reuses the buffers in place: BUF_B to Laplacian to BUF_A
+        CPU->>BRAM: read BUF_B and BUF_A directly for analysis
+    end
 ```
 
 ```mermaid
@@ -215,33 +217,37 @@ Both 16 KB frame buffers live inside the 32 KB shared BRAM. They alternate betwe
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','secondaryColor':'#ffffff','tertiaryColor':'#ffffff','lineColor':'#a0a0a0','textColor':'#ffffff','clusterBkg':'#474747','clusterBorder':'#2b2b2b','edgeLabelBackground':'#474747','fontFamily':'Arial','fontSize':'13px'}}}%%
 flowchart LR
-    subgraph SRC["Input"]
-        direction TB
-        PH["128 x 128 MRI slice<br/>Shepp-Logan phantom<br/>+ lesion + Rician noise"]
-        REAL["or your own slice<br/>--input slice.png"]
+    subgraph PIPE["MRI slice processing"]
+        direction LR
+        subgraph SRC["Input"]
+            direction TB
+            PH["128 x 128 MRI slice<br/>Shepp-Logan phantom<br/>+ lesion + Rician noise"]
+            REAL["or your own slice<br/>--input slice.png"]
+        end
+        subgraph HW["FPGA fabric · conv3x3_relu"]
+            direction TB
+            P1["Pass 1 · Gaussian denoise<br/>[1 2 1; 2 4 2; 1 2 1] >> 4"]
+            P2["Pass 2 · Laplacian edges<br/>[-1 -1 -1; -1 8 -1; -1 -1 -1]"]
+        end
+        subgraph SW["MicroBlaze · analysis"]
+            direction TB
+            OT["Two-level Otsu<br/>background · tissue · skull rim"]
+            ST["Tissue area · mean intensity<br/>edge density · slices / s"]
+        end
+        PH --> P1
+        REAL --> P1
+        P1 -->|"BUF_B"| P2
+        P1 -->|"denoised"| OT
+        P2 -->|"BUF_A · edge map"| ST
+        OT --> ST
     end
-    subgraph HW["FPGA fabric · conv3x3_relu"]
-        direction TB
-        P1["Pass 1 · Gaussian denoise<br/>[1 2 1; 2 4 2; 1 2 1] >> 4"]
-        P2["Pass 2 · Laplacian edges<br/>[-1 -1 -1; -1 8 -1; -1 -1 -1]"]
-    end
-    subgraph SW["MicroBlaze · analysis"]
-        direction TB
-        OT["Two-level Otsu<br/>background · tissue · skull rim"]
-        ST["Tissue area · mean intensity<br/>edge density · slices / s"]
-    end
-    PH --> P1
-    REAL --> P1
-    P1 -->|"BUF_B"| P2
-    P1 -->|"denoised"| OT
-    P2 -->|"BUF_A · edge map"| ST
-    OT --> ST
 
     classDef default fill:#ffffff,stroke:#000000,color:#000000
     linkStyle default stroke:#a0a0a0,color:#ffffff
     style SRC fill:#474747,stroke:#2b2b2b,color:#ffffff
     style HW fill:#474747,stroke:#2b2b2b,color:#ffffff
     style SW fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style PIPE fill:#474747,stroke:#2b2b2b,color:#ffffff
 ```
 
 | Stage | Where | Kernel / method |
@@ -308,24 +314,28 @@ The MRI statistics above come from the host build of the same firmware code on t
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','secondaryColor':'#ffffff','tertiaryColor':'#ffffff','lineColor':'#a0a0a0','textColor':'#ffffff','clusterBkg':'#474747','clusterBorder':'#2b2b2b','edgeLabelBackground':'#474747','fontFamily':'Arial','fontSize':'13px'}}}%%
 flowchart LR
-    subgraph HOST["Host · no FPGA tools needed"]
-        direction TB
-        PY["python/mri_phantom.py<br/>slice + NumPy golden"]
-        CS["scripts/run_csim.sh<br/>g++ C simulation"]
+    subgraph BUILD["Build flow"]
+        direction LR
+        subgraph HOST["Host · no FPGA tools needed"]
+            direction TB
+            PY["python/mri_phantom.py<br/>slice + NumPy golden"]
+            CS["scripts/run_csim.sh<br/>g++ C simulation"]
+        end
+        subgraph AMD["AMD tools"]
+            direction TB
+            HLS["hls/run_hls.tcl<br/>csim · csynth · cosim · export IP"]
+            VIV["vivado/build_mri_soc.tcl<br/>block design · bitstream · .xsa"]
+            VIT["scripts/create_mri_app.py<br/>platform · firmware .elf"]
+        end
+        BOARD["Artix-7 board<br/>UART: speedup · bit-exact · MRI stats"]
+        PY --> CS --> HLS --> VIV --> VIT --> BOARD
     end
-    subgraph AMD["AMD tools"]
-        direction TB
-        HLS["hls/run_hls.tcl<br/>csim · csynth · cosim · export IP"]
-        VIV["vivado/build_mri_soc.tcl<br/>block design · bitstream · .xsa"]
-        VIT["scripts/create_mri_app.py<br/>platform · firmware .elf"]
-    end
-    BOARD["Artix-7 board<br/>UART: speedup · bit-exact · MRI stats"]
-    PY --> CS --> HLS --> VIV --> VIT --> BOARD
 
     classDef default fill:#ffffff,stroke:#000000,color:#000000
     linkStyle default stroke:#a0a0a0,color:#ffffff
     style HOST fill:#474747,stroke:#2b2b2b,color:#ffffff
     style AMD fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style BUILD fill:#474747,stroke:#2b2b2b,color:#ffffff
 ```
 
 ### 1. C simulation (any Linux/macOS/WSL machine)
