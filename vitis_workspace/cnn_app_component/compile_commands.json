@@ -1,7 +1,0 @@
-[
-{
-  "directory": "C:/Users/Anuj/cnn_accelerator/vitis_workspace/cnn_app_component/build",
-  "command": "C:\\AMDDesignTools\\2025.2\\Vitis\\gnu\\microblaze\\nt\\bin\\mb-gcc.exe -IC:/Users/Anuj/cnn_accelerator/vitis_workspace/cnn_app_component/src -isystem C:/Users/Anuj/cnn_accelerator/vitis_workspace/cnn_platform/export/cnn_platform/sw/standalone_microblaze_0/include -isystem C:/AMDDesignTools/2025.2/gnu/microblaze/nt/x86_64-oesdk-mingw32/usr/lib/microblaze-xilinx-elf/gcc/microblaze-xilinx-elf/13.3.0/include -isystem C:/AMDDesignTools/2025.2/gnu/microblaze/nt/x86_64-oesdk-mingw32/usr/lib/microblaze-xilinx-elf/gcc/microblaze-xilinx-elf/13.3.0/include-fixed -isystem C:/AMDDesignTools/2025.2/Vitis/gnu/microblaze/nt/microblazeeb-xilinx-elf/usr/include   -mlittle-endian -mxl-soft-mul -mcpu=v11.0 -DSDT  -MMD -MP -specs=C:/Users/Anuj/cnn_accelerator/vitis_workspace/cnn_platform/export/cnn_platform/sw/standalone_microblaze_0/Xilinx.spec -IC:/Users/Anuj/cnn_accelerator/vitis_workspace/cnn_platform/export/cnn_platform/sw/standalone_microblaze_0/include -Wall -Wextra      -O0  -g3     -U__clang__ -o CMakeFiles\\cnn_app_component.elf.dir\\main.c.obj -c C:\\Users\\Anuj\\cnn_accelerator\\vitis_workspace\\cnn_app_component\\src\\main.c",
-  "file": "C:\\Users\\Anuj\\cnn_accelerator\\vitis_workspace\\cnn_app_component\\src\\main.c"
-}
-]

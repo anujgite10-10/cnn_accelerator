@@ -395,15 +395,18 @@ cnn_accelerator/
 ├── scripts/
 │   ├── run_csim.sh               # one-command C simulation
 │   └── create_mri_app.py         # Vitis platform + application
-├── data/                         # test slice, golden and simulated outputs (PGM)
-├── docs/
-│   ├── images/                   # pipeline figure, earlier block design screenshots
-│   └── LEGACY_PROTOTYPE.md       # notes on the first prototype
-└── cnn_accelerator.xpr, cnn_accelerator.srcs/, vitis_workspace/, software/,
-    hardware_export/              # first prototype (Vivado 2025.1 / Vitis 2025.2)
+├── docs/images/                  # pipeline figure, Vivado block design
+└── data/                         # test slice, golden and simulated outputs (PGM)
 ```
 
-The first prototype is described in [`docs/LEGACY_PROTOTYPE.md`](docs/LEGACY_PROTOTYPE.md). It is the original block design with 96-bit stream width converters and an 8 KB BRAM. The new flow above replaces it and builds into `build/` without touching the prototype files.
+---
+
+## Vivado block design
+
+<p align="center">
+  <img src="docs/images/block_design.png" alt="Vivado IP Integrator block design" width="100%"/>
+  <br/><sub>Vivado IP Integrator view of the first hardware build: MicroBlaze, AXI DMA, AXI BRAM and the conv3x3 engine on Artix-7.</sub>
+</p>
 
 ---
 
