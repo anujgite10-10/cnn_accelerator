@@ -13,7 +13,7 @@
 #   AXI DMA M_AXI_MM2S / M_AXI_S2MM -> same AXI BRAM ctrl (32 KB, shared)
 #   AXI DMA M_AXIS_MM2S -> conv3x3_relu s_in;  s_out -> AXI DMA S_AXIS_S2MM
 set root   [file normalize [file join [file dirname [info script]] ..]]
-set part   xc7a50tcpg236-1
+set part   xc7a35tcpg236-1
 set ip_dir [file join $root build hls ip_repo]
 set clk    /clk_wiz_0/clk_out1
 
