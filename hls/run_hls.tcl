@@ -8,7 +8,7 @@
 # for the Artix-7 part at 100 MHz, C/RTL co-simulation, and exports the IP
 # to build/hls/ip_repo for vivado/build_mri_soc.tcl.
 set root [file normalize [file join [file dirname [info script]] ..]]
-set part xc7a50tcpg236-1
+set part xc7a35tcpg236-1
 
 open_project -reset [file join $root build hls conv3x3_relu_prj]
 set_top conv3x3_relu

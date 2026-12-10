@@ -1,8 +1,7 @@
-## mri_soc_pins.xdc - board pins for the MRI CNN SoC (xc7a50tcpg236-1).
+## mri_soc_pins.xdc - Basys 3 pins for the MRI CNN SoC (xc7a35tcpg236-1).
 ##
-## The pin numbers below follow the common CPG236 Artix-7 board layout
-## (100 MHz oscillator on W5, centre button on U18, USB-UART on B18/A18).
-## CHECK THEM AGAINST YOUR BOARD'S MASTER XDC before generating a bitstream.
+## Digilent Basys 3: 100 MHz oscillator on W5, centre push button (BTNC)
+## on U18, USB-UART bridge RsRx on B18 and RsTx on A18.
 
 ## 100 MHz system clock
 set_property -dict { PACKAGE_PIN W5  IOSTANDARD LVCMOS33 } [get_ports sys_clk]
