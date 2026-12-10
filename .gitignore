@@ -49,3 +49,6 @@ Desktop.ini
 # Stale / Broken Directories
 # ============================================
 UsersAnujcnn_acceleratoritis_workspace/
+
+# MRI CNN SoC build outputs
+build/

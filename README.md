@@ -1,304 +1,415 @@
-<p align="center">
-  <img src="docs/images/block_design.png" alt="CNN SoC Vivado Block Design" width="92%"/>
-</p>
-
-<h1 align="center">CNN Accelerator SoC on Artix-7 FPGA</h1>
+<h1 align="center">Real-Time MRI Analysis CNN SoC on Artix-7</h1>
 
 <p align="center">
-  <b>MicroBlaze-controlled 3×3 Convolution + ReLU hardware accelerator System-on-Chip targeting AMD/Xilinx Artix-7 (<code>xc7a50tcpg236-1</code>)</b>
+  <b>Vitis HLS 3×3 convolution + ReLU engine · MicroBlaze · AXI DMA zero-copy streaming · 32 KB shared AXI BRAM</b><br/>
+  AMD/Xilinx Artix-7 <code>xc7a50tcpg236-1</code> · 100 MHz
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/FPGA-Artix--7%20(xc7a50tcpg236--1)-0071C5?style=for-the-badge&logo=amd" alt="Target FPGA"/>
-  <img src="https://img.shields.io/badge/Vivado-2025.1-E95420?style=for-the-badge" alt="Vivado 2025.1"/>
-  <img src="https://img.shields.io/badge/Vitis-2025.2-6E40C9?style=for-the-badge" alt="Vitis 2025.2"/>
-  <img src="https://img.shields.io/badge/CPU-MicroBlaze%20v11.0-2EA44F?style=for-the-badge" alt="MicroBlaze v11.0"/>
-  <img src="https://img.shields.io/badge/Datapath-AXI4--Stream%20%2F%20AXI4--Lite-8957E5?style=for-the-badge" alt="AXI4 Interfaces"/>
+  <img src="https://img.shields.io/badge/FPGA-Artix--7%20xc7a50t-000000?style=for-the-badge" alt="FPGA"/>
+  <img src="https://img.shields.io/badge/HLS-Vitis%20HLS-000000?style=for-the-badge" alt="Vitis HLS"/>
+  <img src="https://img.shields.io/badge/CPU-MicroBlaze-000000?style=for-the-badge" alt="MicroBlaze"/>
+  <img src="https://img.shields.io/badge/Bus-AXI4--Stream%20%7C%20AXI4--Lite-000000?style=for-the-badge" alt="AXI"/>
+  <img src="https://img.shields.io/badge/C%20sim-passing-000000?style=for-the-badge" alt="C simulation passing"/>
+</p>
+
+<p align="center">
+  <img src="docs/images/mri_pipeline.png" alt="MRI slice, denoised slice and edge map produced by the conv3x3_relu C model" width="95%"/>
+  <br/><sub>Output of the conv3x3_relu engine's C simulation on a 128×128 MRI phantom slice (<code>scripts/run_csim.sh</code>).</sub>
 </p>
 
 ---
 
 ## Overview
 
-This repository contains the Vivado hardware project, exported hardware platform (`.xsa` with bitstream), embedded bare-metal C firmware, and Vitis workspace for a **3×3 Convolution + ReLU CNN Accelerator SoC** built on the **AMD/Xilinx Artix-7 (`xc7a50tcpg236-1`)** FPGA running at **100 MHz**.
+A CNN inference System-on-Chip for **real-time MRI slice analysis** on an Artix-7 FPGA.
 
-The SoC pairs a **MicroBlaze v11.0** soft processor (control plane) with an **AXI DMA v7.1** engine (Simple/Register-Direct mode), **32-bit ↔ 96-bit AXI4-Stream width converters**, an **AXI Interrupt Controller**, dual Block RAM subsystems, and a custom HLS-derived **`axis_conv3x3_wrapper`** peripheral (`conv_3x3_relu`).
-
-### Key Capabilities
-
-- **Hardware-Software Co-Design** — MicroBlaze configures accelerator registers over AXI4-Lite (`0x0001_0000`) and orchestrates data movement via AXI DMA (`0x41E0_0000`).
-- **High-Width Streaming Datapath** — `axis_dwidth_converter` bridges the 32-bit AXI DMA stream (`MM2S`/`S2MM`) to a 96-bit (`12-byte`, `DATA_W = 96`, `TKEEP_W = 12`) accelerator stream format.
-- **Simple-Mode AXI DMA with DRE** — Supports unaligned transfers (`c_include_mm2s_dre=1`, `c_include_s2mm_dre=1`) and 16-beat bursts without Scatter-Gather descriptor overhead.
-- **Interrupt Aggregation** — `xlconcat_0` routes accelerator, MM2S, and S2MM interrupts into a fast-mode `axi_intc` controller.
-- **Pre-Exported Hardware Archive** — Includes `hardware_export/cnn_soc_wrapper.xsa` containing the synthesized/implemented bitstream (`cnn_soc_wrapper.bit`), memory map info (`.mmi`), and hardware handoff (`.hwh`).
+- **HLS-generated 3×3 convolution + ReLU engine** (`hls/conv3x3_relu.cpp`). It is fully pipelined at II=1, processes **4 pixels per clock** (36 int8 MACs per cycle), uses BRAM line buffers so every pixel is read once, and has run-time programmable kernel, shift and bias over AXI4-Lite.
+- **MicroBlaze integration over AXI4-Stream and AXI DMA.** The DMA streams frames from memory into the engine and back (`MM2S → s_in`, `s_out → S2MM`) with TLAST framing.
+- **Zero-copy data streaming through a 32 KB shared AXI BRAM.** The CPU and the DMA both address the same BRAM. A slice lands in `BUF_A`, the engine writes pass 1 into `BUF_B`, pass 2 goes back into `BUF_A`, and the CPU reads the results in place. No pixel is ever copied by software.
+- **Embedded C control software** (`firmware/src`) with register-level drivers for AXI DMA simple mode, the HLS engine and the AXI timer. It runs the two-pass MRI pipeline, a **CPU-only baseline** of the same computation, a bit-exact comparison, and the speedup measurement.
+- **MRI analysis.** Gaussian denoising → Laplacian edge enhancement in hardware, then two-level Otsu segmentation (background / brain tissue / skull rim), tissue statistics and edge density on the CPU.
+- **Performance target: ≥3× faster inference than the CPU-only MicroBlaze baseline.** The firmware measures the speedup on the board with the AXI timer and prints it over UART.
 
 ---
 
-## System Architecture
+## System architecture
 
 ```mermaid
-flowchart LR
-    CLK["sys_clk (100 MHz)"] --> CLKWIZ["clk_wiz_1 (MMCM, 100 MHz)"]
-    RST["sys_rst (Active High)"] --> SYSRST["rst_clk_wiz_1_100M (proc_sys_reset)"]
-    CLKWIZ --> SYSRST
-    MDM["mdm_1 (JTAG Debug)"] --> MB["microblaze_0 (v11.0, 100 MHz)"]
+%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','secondaryColor':'#ffffff','tertiaryColor':'#ffffff','lineColor':'#a0a0a0','textColor':'#ffffff','clusterBkg':'#474747','clusterBorder':'#2b2b2b','edgeLabelBackground':'#474747','fontFamily':'Arial','fontSize':'13px'}}}%%
+flowchart TB
+    subgraph SOC["MRI CNN SoC · Artix-7 xc7a50tcpg236-1 · 100 MHz"]
+        direction TB
+        CLK["Clocking Wizard<br/>100 MHz · proc_sys_reset"]
+        MB["MicroBlaze<br/>HW multiplier · barrel shifter"]
+        LMB[("LMB BRAM<br/>128 KB<br/>code · CPU baseline")]
+        subgraph CTRL["AXI4-Lite control plane"]
+            direction LR
+            XBAR["AXI Interconnect"]
+            TMR["AXI Timer<br/>cycle counter"]
+            UART["UART Lite<br/>115200 8N1"]
+            INTC["AXI INTC<br/>5 sources"]
+        end
+        subgraph DATA["Zero-copy data plane"]
+            direction LR
+            SBRAM[("Shared AXI BRAM<br/>32 KB<br/>BUF_A · BUF_B")]
+            DMA["AXI DMA<br/>simple mode<br/>MM2S · S2MM"]
+            CONV["conv3x3_relu<br/>Vitis HLS engine<br/>4 px / clock"]
+        end
+    end
+    CLK --> MB
+    MB <-->|"ILMB / DLMB"| LMB
+    MB -->|"M_AXI_DP"| XBAR
+    XBAR -->|"regs"| DMA
+    XBAR -->|"s_axi_control"| CONV
+    XBAR --> TMR
+    XBAR --> UART
+    XBAR -->|"frame in / results out"| SBRAM
+    DMA <-->|"M_AXI_MM2S / S2MM"| SBRAM
+    DMA -->|"M_AXIS_MM2S · 32b"| CONV
+    CONV -->|"s_out · 32b · TLAST"| DMA
+    DMA -.->|"irq"| INTC
+    CONV -.->|"ap_done irq"| INTC
+    INTC -.-> MB
 
-    MB <-->|"ILMB / DLMB"| LMB["microblaze_0_local_memory (64 KB True Dual-Port BRAM)"]
-    MB -->|"M_AXI_DP (AXI4-Lite)"| PERIPH["microblaze_0_axi_periph (1x3 Crossbar)"]
-
-    PERIPH -->|"M00_AXI (0x4120_0000)"| INTC["microblaze_0_axi_intc (axi_intc v4.1)"]
-    PERIPH -->|"M01_AXI (0x41E0_0000)"| DMA["axi_dma_0 (Simple Mode + DRE)"]
-    PERIPH -->|"M02_AXI (0x0001_0000)"| CNN["axis_conv3x3_wrapper_0 (Conv 3x3 + ReLU)"]
-
-    INTC -->|"Fast IRQ"| MB
-    CNN -->|"interrupt [In0]"| CONCAT["xlconcat_0 (3-to-1)"]
-    DMA -->|"mm2s_introut [In1]"| CONCAT
-    DMA -->|"s2mm_introut [In2]"| CONCAT
-    CONCAT --> INTC
-
-    DMA <-->|"M_AXI_MM2S / M_AXI_S2MM"| MEMIC["axi_mem_intercon (3x1 Crossbar)"]
-    MEMIC -->|"M00_AXI (0xC000_0000)"| BRAMCTRL["axi_bram_ctrl_0 (AXI4)"]
-    BRAMCTRL <-->|"BRAM_PORTA"| AXIBRAM["blk_mem_gen_0 (8 KB Single-Port BRAM)"]
-
-    DMA -->|"M_AXIS_MM2S (32-bit)"| DWC0["axis_dwidth_converter_0 (32 -> 96 bit)"]
-    DWC0 -.->|"96-bit AXIS (unwired in BD)"| CNN
-    CNN -.->|"96-bit AXIS (unwired in BD)"| DWC1["axis_dwidth_converter_1 (96 -> 32 bit)"]
-    DWC1 -->|"S_AXIS_S2MM (32-bit)"| DMA
+    classDef default fill:#ffffff,stroke:#000000,color:#000000
+    linkStyle default stroke:#a0a0a0,color:#ffffff
+    style SOC fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style CTRL fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style DATA fill:#474747,stroke:#2b2b2b,color:#ffffff
 ```
 
-> [!NOTE]
-> In the current `cnn_soc` block design snapshot, `axis_conv3x3_wrapper_0` has its `s_axi_control`, `ap_clk`, `ap_rst_n`, and `interrupt` ports wired, while the 96-bit AXI4-Stream ports on `axis_dwidth_converter_0` (`M_AXIS`) and `axis_dwidth_converter_1` (`S_AXIS`) are left open for stream binding. See [Current Status & Integration Notes](#current-status--integration-notes) for details.
-
-### Vivado Block Design
-
-<p align="center">
-  <img src="docs/images/block_design.png" alt="Vivado Block Design — cnn_soc" width="100%"/>
-</p>
-
-### FPGA Device Layout
-
-Post-synthesis/implementation placement on the Artix-7 (`xc7a50tcpg236-1`) die:
-
-<p align="center">
-  <img src="docs/images/device_layout.png" alt="FPGA Device Layout — Artix-7 xc7a50tcpg236-1" width="100%"/>
-</p>
-
----
-
-## Memory Map & Interrupts
-
-### MicroBlaze Address Space (`microblaze_0`)
-
-| Peripheral / Memory | Bus Interface | Base Address | High Address | Size | Purpose |
-|---|---|---:|---:|---:|---|
-| `microblaze_0_local_memory` (`dlmb` / `ilmb`) | `DLMB` / `ILMB` | `0x0000_0000` | `0x0000_FFFF` | 64 KB | Instruction & data local BRAM |
-| `axis_conv3x3_wrapper_0` (`s_axi_control`) | `M_AXI_DP` (AXI4-Lite) | `0x0001_0000` | `0x0001_0FFF` | 4 KB | CNN accelerator control/status registers |
-| `microblaze_0_axi_intc` (`s_axi`) | `M_AXI_DP` (AXI4-Lite) | `0x4120_0000` | `0x4120_FFFF` | 64 KB | AXI Interrupt Controller (fast mode) |
-| `axi_dma_0` (`S_AXI_LITE`) | `M_AXI_DP` (AXI4-Lite) | `0x41E0_0000` | `0x41E0_FFFF` | 64 KB | AXI DMA MM2S / S2MM control registers |
-
-### AXI DMA Address Space (`axi_dma_0`)
-
-| Peripheral / Memory | Bus Interface | Base Address | High Address | Size | Purpose |
-|---|---|---:|---:|---:|---|
-| `axi_bram_ctrl_0` (`blk_mem_gen_0`) | `M_AXI_MM2S`, `M_AXI_S2MM` | `0xC000_0000` | `0xC000_1FFF` | 8 KB | Shared AXI BRAM (2048 × 32-bit words) |
-
-### Interrupt Mapping (`xlconcat_0` → `microblaze_0_axi_intc`)
-
-| Bit | Source Signal | Description |
+| Block | IP | Role |
 |---|---|---|
-| `0` | `axis_conv3x3_wrapper_0/interrupt` | Convolution core completion interrupt |
-| `1` | `axi_dma_0/mm2s_introut` | DMA Memory-to-Stream interrupt |
-| `2` | `axi_dma_0/s2mm_introut` | DMA Stream-to-Memory interrupt |
+| `microblaze_0` | MicroBlaze, 128 KB LMB | Control plane, CPU-only baseline, MRI analysis. HW multiplier and barrel shifter enabled, so the baseline is a fair one |
+| `conv3x3_relu_0` | Vitis HLS (this repo) | 3×3 conv + ReLU, 4 px/clock, AXI4-Stream in/out, AXI4-Lite control, `ap_done` interrupt |
+| `axi_dma_0` | AXI DMA, simple mode | `MM2S` BRAM → engine, `S2MM` engine → BRAM, 32-bit streams, 16-beat bursts |
+| `axi_bram_ctrl_0` + BRAM | 32 KB | Shared frame memory, mapped for **both** MicroBlaze and DMA at `0xC000_0000` |
+| `axi_timer_0` | AXI Timer | Free-running 100 MHz cycle counter for benchmarking |
+| `axi_uartlite_0` | UART Lite | 115200 8N1 console |
+| `microblaze_0_axi_intc` | AXI INTC | DMA MM2S/S2MM, engine, timer and UART interrupts |
 
 ---
 
-## Hardware Specifications & Utilization
+## conv3x3_relu engine micro-architecture
 
-### Target Platform & Core Parameters
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','secondaryColor':'#ffffff','tertiaryColor':'#ffffff','lineColor':'#a0a0a0','textColor':'#ffffff','clusterBkg':'#474747','clusterBorder':'#2b2b2b','edgeLabelBackground':'#474747','fontFamily':'Arial','fontSize':'13px'}}}%%
+flowchart TB
+    subgraph ENG["conv3x3_relu · PIPELINE II=1 · (H+1) x (W/4+1) iterations"]
+        direction TB
+        IN["s_in · AXI4-Stream<br/>32b = 4 x uint8 pixels"]
+        subgraph LB["Line buffers · BRAM"]
+            direction LR
+            L0["line0<br/>row y-2<br/>64 x 32b"]
+            L1["line1<br/>row y-1<br/>64 x 32b"]
+        end
+        WIN["Sliding window<br/>3 rows x 3 words = 3 x 12 px<br/>zero padding at borders"]
+        subgraph MAC["4 parallel MAC lanes"]
+            direction LR
+            M0["lane 0<br/>9 x int8 MAC"]
+            M1["lane 1<br/>9 x int8 MAC"]
+            M2["lane 2<br/>9 x int8 MAC"]
+            M3["lane 3<br/>9 x int8 MAC"]
+        end
+        POST["+ bias → ReLU → >> shift → sat uint8"]
+        OUT["s_out · AXI4-Stream<br/>4 pixels / beat · TLAST"]
+        REG["AXI4-Lite regs<br/>width · height · k0123<br/>k4567 · k8_shift · bias"]
+    end
+    IN -->|"bot"| WIN
+    L1 -->|"mid"| WIN
+    L0 -->|"top"| WIN
+    IN -.->|"write"| L1
+    L1 -.->|"shift"| L0
+    WIN -->|"3 x 6 px per lane"| MAC
+    MAC -->|"4 x int32 acc"| POST
+    POST --> OUT
+    REG -->|"coefficients"| MAC
 
-| Parameter | Value |
-|---|---|
-| **Target Device** | AMD/Xilinx Artix-7 (`xc7a50tcpg236-1`, speed grade `-1`) |
-| **System Clock** | `100.000 MHz` (`clk_wiz_1` MMCM from single-ended `sys_clk`) |
-| **Reset** | Active-high external `sys_rst` synchronized via `proc_sys_reset` (`rst_clk_wiz_1_100M`) |
-| **Processor** | MicroBlaze v11.0 (32-bit little-endian, soft multiplier, no I/D cache, fast IRQ, MDM debug) |
-| **Local Memory (`lmb_bram`)** | 64 KB True Dual-Port BRAM (`16,384 × 32-bit`, 16× 36Kb BRAMs) |
-| **Shared AXI Memory (`blk_mem_gen_0`)** | 8 KB Single-Port BRAM (`2,048 × 32-bit`, 2× 36Kb BRAMs) |
-| **DMA Engine (`axi_dma_0`)** | AXI DMA v7.1 — Simple mode (`c_include_sg=0`), DRE enabled, 32-bit data/addr, 16-beat bursts |
-| **Stream Width Adaptation** | `32-bit → 96-bit` (`4 → 12` bytes, MM2S) and `96-bit → 32-bit` (`12 → 4` bytes, S2MM) |
-| **CNN Accelerator Wrapper** | `axis_conv3x3_wrapper` (`DATA_W = 96`, `TKEEP_W = 12`, 7-bit AXI4-Lite control) |
+    classDef default fill:#ffffff,stroke:#000000,color:#000000
+    linkStyle default stroke:#a0a0a0,color:#ffffff
+    style ENG fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style LB fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style MAC fill:#474747,stroke:#2b2b2b,color:#ffffff
+```
 
-### Post-Synthesis Resource Utilization
+**Arithmetic** (identical in HLS, the C baseline and the NumPy golden model):
 
-Extracted from `hardware_export/cnn_soc_wrapper.xsa` (`sysdef.xml`) for `xc7a50tcpg236-1`:
+```text
+acc = bias + Σ k[r][c] · in[y+r-1][x+c-1]        int8 × uint8 → int32, zero padding
+out = min(255, max(acc, 0) >> shift)              ReLU, shift, saturate to uint8
+```
 
-| Resource | Used | Available | Utilization |
-|---|---:|---:|---:|
-| **LUT** | 3,264 | 32,600 | 10.01% |
-| **Flip-Flop (FF)** | 3,529 | 65,200 | 5.41% |
-| **BRAM (36Kb eq.)** | 18 | 75 | 24.00% |
-| **DSP48** | 0 | 120 | 0.00% |
-
-### IP Cores Used
-
-| Instance | IP Core / Module | Version | Role |
-|---|---|---|---|
-| `microblaze_0` | `xilinx.com:ip:microblaze` | v11.0 | 32-bit soft processor (control plane) |
-| `microblaze_0_local_memory` | `lmb_v10` / `lmb_bram_if_cntlr` / `blk_mem_gen` | v3.0 / v4.0 / v8.4 | 64 KB instruction & data local memory |
-| `axi_dma_0` | `xilinx.com:ip:axi_dma` | v7.1 | Memory-mapped ↔ AXI4-Stream DMA engine |
-| `axis_dwidth_converter_0/1` | `xilinx.com:ip:axis_dwidth_converter` | v1.1 | 32-bit ↔ 96-bit stream width conversion |
-| `axi_bram_ctrl_0` / `blk_mem_gen_0` | `axi_bram_ctrl` / `blk_mem_gen` | v4.1 / v8.4 | 8 KB AXI4-mapped BRAM buffer |
-| `microblaze_0_axi_periph` / `axi_mem_intercon` | `xilinx.com:ip:axi_interconnect` | v2.1 | AXI4-Lite control bus & AXI4 memory crossbar |
-| `microblaze_0_axi_intc` | `xilinx.com:ip:axi_intc` | v4.1 | Fast interrupt controller |
-| `xlconcat_0` | `xilinx.com:ip:xlconcat` | v2.1 | 3-input interrupt aggregator |
-| `clk_wiz_1` | `xilinx.com:ip:clk_wiz` | v6.0 | 100 MHz MMCM clock generator |
-| `rst_clk_wiz_1_100M` | `xilinx.com:ip:proc_sys_reset` | v5.0 | Synchronized system/peripheral reset controller |
-| `mdm_1` | `xilinx.com:ip:mdm` | v3.2 | MicroBlaze JTAG debug module |
-| `axis_conv3x3_wrapper_0` | `xilinx.com:module_ref:axis_conv3x3_wrapper` | v1.0 | RTL wrapper for HLS `conv_3x3_relu` core |
-
----
-
-## Embedded Software
-
-The bare-metal firmware in [`software/src/cnn_soc_app_main.c`](software/src/cnn_soc_app_main.c) (also tracked inside the Vitis application at [`vitis_workspace/cnn_app_component/src/main.c`](vitis_workspace/cnn_app_component/src/main.c)) drives the accelerator through an 8-step test sequence:
-
-1. **Initialize AXI DMA** — Looks up device ID `0` (`XAxiDma_LookupConfig`) and verifies Simple (non-SG) mode.
-2. **Configure CNN Core** — Reads status (`0x04`), writes control (`0x00 = 0x00000001`), and sets parameter register (`0x0C = 0x00000101`).
-3. **Load Test Pattern** — Writes `768` bytes (`16×16×3`, pattern `0xDEADBEEF`) into the input buffer and clears `256` bytes at `OUTPUT_OFFSET = 1024`.
-4. **Start DMA Channels** — Launches `XAxiDma_SimpleTransfer` for both `MM2S` (768 B) and `S2MM` (256 B).
-5. **Trigger Computation** — Sets bit `0` in `CNN_CTRL_OFFSET` (`0x00`).
-6. **Inspect Status Flags** — Decodes `Busy` (bit 0), `Done` (bit 1), and `Ready` (bit 2) from `CNN_STATUS_OFFSET` (`0x04`).
-7. **Wait for DMA Completion** — Polls `XAXIDMA_SR_OFFSET` for idle/error with a 10 s timeout.
-8. **Verify Output** — Prints the first 16 output words and counts non-zero values.
-
-> [!TIP]
-> [`software/templates/vitis_template_cnn_app.c`](software/templates/vitis_template_cnn_app.c) provides an earlier template targeting `XPAR_AXI_BRAM_CTRL_0_S_AXI_BASEADDR` (`0xC000_0000`). Note that the current Vitis 2025.2 BSP uses SDT-based canonical names in [`xparameters.h`](vitis_workspace/cnn_platform/microblaze_0/standalone_microblaze_0/bsp/include/xparameters.h) (`XPAR_AXIS_CONV3X3_WRAPPER_0_BASEADDR`, `XPAR_XBRAM_0_BASEADDR`, `XPAR_XAXIDMA_0_BASEADDR`).
-
-### CNN AXI4-Lite Register Offsets (Used by Firmware)
+**Register map** (`s_axi_control`, Vitis HLS layout; the firmware picks up the generated `xconv3x3_relu_hw.h` automatically when it is present):
 
 | Offset | Register | Description |
 |---|---|---|
-| `0x00` | `CNN_CTRL_OFFSET` | Bit `0`: Enable / Start computation |
-| `0x04` | `CNN_STATUS_OFFSET` | Bit `0`: Busy, Bit `1`: Done, Bit `2`: Ready |
-| `0x08` | `CNN_CONFIG_OFFSET` | Layer / mode configuration |
-| `0x0C` | `CNN_PARAM_OFFSET` | Convolution parameters (e.g., stride/padding) |
+| `0x00` | `AP_CTRL` | bit 0 `ap_start`, bit 1 `ap_done`, bit 2 `ap_idle`, bit 3 `ap_ready` |
+| `0x10` | `width` | pixels per row, multiple of 4, ≤ 256 |
+| `0x18` | `height` | rows, ≥ 1 |
+| `0x20` | `k0123` | int8 `k[0..3]`, `k[0]` in bits 7:0 |
+| `0x28` | `k4567` | int8 `k[4..7]` |
+| `0x30` | `k8_shift` | int8 `k[8]` in bits 7:0, shift in bits 12:8 |
+| `0x38` | `bias` | int32 accumulator bias |
+
+**Stream format:** 32-bit beats, 4 pixels per beat (pixel `x` in bits 7:0), row-major, `TLAST` on the last beat of the frame. A 128×128 slice is 4096 beats in each direction.
 
 ---
 
-## Repository Structure
+## Zero-copy data flow
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','lineColor':'#555555','actorBkg':'#ffffff','actorBorder':'#000000','actorTextColor':'#000000','signalColor':'#333333','signalTextColor':'#000000','noteBkgColor':'#474747','noteTextColor':'#ffffff','noteBorderColor':'#2b2b2b','activationBkgColor':'#d0d0d0','activationBorderColor':'#000000','sequenceNumberColor':'#ffffff','fontFamily':'Arial'}}}%%
+sequenceDiagram
+    autonumber
+    participant CPU as MicroBlaze firmware
+    participant BRAM as Shared BRAM 32 KB
+    participant DMA as AXI DMA
+    participant ENG as conv3x3_relu
+    Note over CPU,BRAM: frame lands in BUF_A (no copy afterwards)
+    CPU->>ENG: width, height, Gaussian kernel, shift, bias
+    CPU->>DMA: S2MM_DA = BUF_B, S2MM_LENGTH = 16 KB
+    CPU->>ENG: ap_start
+    CPU->>DMA: MM2S_SA = BUF_A, MM2S_LENGTH = 16 KB
+    DMA->>BRAM: burst read BUF_A
+    DMA->>ENG: 4096 beats over AXI4-Stream
+    ENG->>DMA: 4096 beats, TLAST on last
+    DMA->>BRAM: burst write BUF_B
+    DMA-->>CPU: S2MM IOC (pass 1 done)
+    Note over CPU,ENG: pass 2 reuses the buffers in place: BUF_B to Laplacian to BUF_A
+    CPU->>BRAM: read BUF_B and BUF_A directly for analysis
+```
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','secondaryColor':'#ffffff','tertiaryColor':'#ffffff','lineColor':'#a0a0a0','textColor':'#ffffff','clusterBkg':'#474747','clusterBorder':'#2b2b2b','edgeLabelBackground':'#474747','fontFamily':'Arial','fontSize':'13px'}}}%%
+flowchart TB
+    subgraph MAP["Address map · platform_cfg.h"]
+        direction TB
+        A1["0x0000_0000 · LMB BRAM 128 KB<br/>code · stack · CPU baseline buffers"]
+        A2["0x4060_0000 · AXI UART Lite"]
+        A3["0x41C0_0000 · AXI Timer"]
+        A4["0x41E0_0000 · AXI DMA"]
+        A5["0x44A0_0000 · conv3x3_relu"]
+        subgraph SH["0xC000_0000 · Shared AXI BRAM 32 KB · CPU + DMA"]
+            direction LR
+            BA["BUF_A<br/>0xC000_0000<br/>16 KB · input / pass 2 out"]
+            BB["BUF_B<br/>0xC000_4000<br/>16 KB · pass 1 out"]
+        end
+    end
+    A1 ~~~ A2 ~~~ A3 ~~~ A4 ~~~ A5 ~~~ SH
+    BA -->|"pass 1"| BB
+    BB -->|"pass 2"| BA
+
+    classDef default fill:#ffffff,stroke:#000000,color:#000000
+    linkStyle default stroke:#a0a0a0,color:#ffffff
+    style MAP fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style SH fill:#474747,stroke:#2b2b2b,color:#ffffff
+```
+
+Both 16 KB frame buffers live inside the 32 KB shared BRAM. They alternate between source and destination, so a multi-layer pipeline can be chained entirely in place.
+
+---
+
+## MRI processing pipeline
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','secondaryColor':'#ffffff','tertiaryColor':'#ffffff','lineColor':'#a0a0a0','textColor':'#ffffff','clusterBkg':'#474747','clusterBorder':'#2b2b2b','edgeLabelBackground':'#474747','fontFamily':'Arial','fontSize':'13px'}}}%%
+flowchart LR
+    subgraph SRC["Input"]
+        direction TB
+        PH["128 x 128 MRI slice<br/>Shepp-Logan phantom<br/>+ lesion + Rician noise"]
+        REAL["or your own slice<br/>--input slice.png"]
+    end
+    subgraph HW["FPGA fabric · conv3x3_relu"]
+        direction TB
+        P1["Pass 1 · Gaussian denoise<br/>[1 2 1; 2 4 2; 1 2 1] >> 4"]
+        P2["Pass 2 · Laplacian edges<br/>[-1 -1 -1; -1 8 -1; -1 -1 -1]"]
+    end
+    subgraph SW["MicroBlaze · analysis"]
+        direction TB
+        OT["Two-level Otsu<br/>background · tissue · skull rim"]
+        ST["Tissue area · mean intensity<br/>edge density · slices / s"]
+    end
+    PH --> P1
+    REAL --> P1
+    P1 -->|"BUF_B"| P2
+    P1 -->|"denoised"| OT
+    P2 -->|"BUF_A · edge map"| ST
+    OT --> ST
+
+    classDef default fill:#ffffff,stroke:#000000,color:#000000
+    linkStyle default stroke:#a0a0a0,color:#ffffff
+    style SRC fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style HW fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style SW fill:#474747,stroke:#2b2b2b,color:#ffffff
+```
+
+| Stage | Where | Kernel / method |
+|---|---|---|
+| Input | `python/mri_phantom.py` | 128×128 modified Shepp-Logan head phantom with a hyper-intense lesion and Rician magnitude noise, or a real slice with `--input slice.png` |
+| Pass 1 | FPGA | Gaussian `[1 2 1; 2 4 2; 1 2 1] >> 4`, which removes noise |
+| Pass 2 | FPGA | Laplacian `[-1 -1 -1; -1 8 -1; -1 -1 -1]` with ReLU, giving tissue boundaries and the lesion rim |
+| Analysis | MicroBlaze | Two-level Otsu (background / tissue / skull rim), tissue area and mean, edge pixels > 32 |
+
+---
+
+## Verification
+
+`scripts/run_csim.sh` builds the HLS source with plain `g++` (through `hls/sim_shim`, so no AMD tools are needed) and runs `hls/tb_conv3x3_relu.cpp`:
+
+- **44 randomised tests.** Random images, kernels (including saturating ±127/−128 extremes), shifts and biases across corner-case sizes: 1-, 2- and 3-row frames, 4-pixel-wide frames, and the 256-pixel maximum width. Every pixel is compared with `common/conv_ref.c`, and the beat count and `TLAST` position are checked.
+- **MRI two-pass pipeline.** The engine output for both passes is **bit-exact** against the C reference and the independent NumPy model.
+
+```text
+$ ./scripts/run_csim.sh
+[phantom] modified Shepp-Logan phantom, seed 7: 128x128, mean=34.3, edge pixels (>32)=1018
+[csim] randomised: 44/44 tests passed
+[csim] MRI 128x128 two-pass pipeline: bit-exact vs C reference and NumPy (edge pixels > 32: 1018)
+[csim] ALL TESTS PASSED
+[render] wrote docs/images/mri_pipeline.png
+```
+
+The same testbench runs in Vitis HLS (`csim_design`), and C/RTL co-simulation (`cosim_design`) is part of `hls/run_hls.tcl`.
+
+On the board, the firmware checks the hardware output of both passes against the CPU baseline pixel by pixel before it reports any timing.
+
+---
+
+## Benchmark method
+
+| | CPU-only baseline | Hardware path |
+|---|---|---|
+| Work | Gaussian + Laplacian on a 128×128 slice | Same two passes |
+| Code | `conv3x3_relu_ref()` in `common/conv_ref.c`, a tight interior loop with no per-pixel branches | `accel_run_pass()` × 2 in `firmware/src/hw_drivers.c` |
+| Data location | MicroBlaze LMB (single-cycle, the best case for the CPU) | Shared AXI BRAM, streamed by AXI DMA |
+| Timing | `axi_timer_0` at 100 MHz, average of 10 runs | Same, including DMA and engine programming |
+| Target | — | **≥3× faster than the CPU-only baseline** |
+
+Expected UART output format:
+
+```text
+[BENCH] average of 10 runs, two conv passes per slice
+  CPU-only (MicroBlaze)        <cycles>  <ms>
+  HW (DMA + conv3x3_relu)      <cycles>  <ms>
+  Speedup                      <x.xx>x
+  HW throughput                <n> slices/s
+[CHECK] pass 1 mismatches: 0, pass 2 mismatches: 0 -> bit-exact
+[MRI] Otsu thresholds     background 30, skull rim 96
+[MRI] tissue area         6204 px (37% of slice)
+...
+```
+
+The MRI statistics above come from the host build of the same firmware code on the default phantom.
+
+---
+
+## Build and run
+
+```mermaid
+%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','primaryColor':'#ffffff','primaryTextColor':'#000000','primaryBorderColor':'#000000','secondaryColor':'#ffffff','tertiaryColor':'#ffffff','lineColor':'#a0a0a0','textColor':'#ffffff','clusterBkg':'#474747','clusterBorder':'#2b2b2b','edgeLabelBackground':'#474747','fontFamily':'Arial','fontSize':'13px'}}}%%
+flowchart LR
+    subgraph HOST["Host · no FPGA tools needed"]
+        direction TB
+        PY["python/mri_phantom.py<br/>slice + NumPy golden"]
+        CS["scripts/run_csim.sh<br/>g++ C simulation"]
+    end
+    subgraph AMD["AMD tools"]
+        direction TB
+        HLS["hls/run_hls.tcl<br/>csim · csynth · cosim · export IP"]
+        VIV["vivado/build_mri_soc.tcl<br/>block design · bitstream · .xsa"]
+        VIT["scripts/create_mri_app.py<br/>platform · firmware .elf"]
+    end
+    BOARD["Artix-7 board<br/>UART: speedup · bit-exact · MRI stats"]
+    PY --> CS --> HLS --> VIV --> VIT --> BOARD
+
+    classDef default fill:#ffffff,stroke:#000000,color:#000000
+    linkStyle default stroke:#a0a0a0,color:#ffffff
+    style HOST fill:#474747,stroke:#2b2b2b,color:#ffffff
+    style AMD fill:#474747,stroke:#2b2b2b,color:#ffffff
+```
+
+### 1. C simulation (any Linux/macOS/WSL machine)
+
+```bash
+pip install numpy pillow
+./scripts/run_csim.sh                       # synthetic phantom
+./scripts/run_csim.sh --input my_slice.png  # your own MRI slice (resized to 128x128)
+```
+
+This also regenerates `firmware/src/mri_slice.h`, so the board runs on the same slice.
+
+### 2. HLS synthesis and IP export (Vitis HLS)
+
+```bash
+vitis-run --mode hls --tcl hls/run_hls.tcl   # or: vitis_hls -f hls/run_hls.tcl
+```
+
+This runs csim, csynth at 100 MHz on `xc7a50tcpg236-1`, cosim, and exports the IP to `build/hls/ip_repo/`.
+
+### 3. Hardware (Vivado)
+
+1. Check the pins in `constraints/mri_soc_pins.xdc` against your board's master XDC (clock, reset button, USB-UART).
+2. Run:
+
+```bash
+vivado -mode batch -source vivado/build_mri_soc.tcl
+```
+
+This builds the block design shown above, then runs synthesis, implementation and bitstream, and writes `build/mri_soc.xsa`. Utilization and timing reports go to `build/reports/`.
+
+### 4. Firmware (Vitis Unified)
+
+```bash
+vitis -s scripts/create_mri_app.py
+```
+
+This creates the standalone platform from the `.xsa` and builds `mri_app.elf` from `firmware/src` and `common/`.
+
+### 5. Run on the board
+
+Program the bitstream, download `mri_app.elf` to `microblaze_0`, and open a serial terminal at 115200 8N1.
+
+---
+
+## Repository structure
 
 ```text
 cnn_accelerator/
-├── cnn_accelerator.xpr                    # Vivado 2025.1 project file
-├── cnn_accelerator.srcs/
-│   ├── constrs_1/new/
-│   │   └── axis_conv3x3_wrapper.xdc       # Constraints file (currently empty)
-│   └── sources_1/bd/cnn_soc/
-│       ├── cnn_soc.bd                     # Vivado IP Integrator block design
-│       ├── cnn_soc.bda                    # Block design address map
-│       ├── ip/                            # IP configuration (.xci) & generated wrappers
-│       ├── ipshared/                      # Shared IP HDL utilities (xlconcat, xlconstant)
-│       └── ui/                            # Block design layout metadata
-├── docs/images/
-│   ├── block_design.png                   # Vivado block design diagram
-│   └── device_layout.png                  # Post-synthesis FPGA device layout
-├── hardware_export/
-│   └── cnn_soc_wrapper.xsa                # Exported hardware archive (bitstream + .hwh + .mmi)
+├── hls/
+│   ├── conv3x3_relu.cpp/.h       # HLS engine (AXI4-Stream + AXI4-Lite, II=1, 4 px/clk)
+│   ├── tb_conv3x3_relu.cpp       # randomised + MRI testbench (Vitis csim and g++)
+│   ├── run_hls.tcl               # csim → csynth → cosim → IP export
+│   └── sim_shim/                 # minimal hls::stream / ap_axiu for g++ builds
+├── common/conv_ref.c/.h          # bit-exact C model = CPU-only baseline
+├── firmware/src/
+│   ├── main.c                    # benchmark, bit-exact check, MRI analysis
+│   ├── hw_drivers.c/.h           # AXI DMA (simple mode), conv engine, AXI timer
+│   ├── mri_pipeline.c/.h         # kernels, CPU pipeline, two-level Otsu analysis
+│   ├── platform_cfg.h            # address map, shared BRAM buffers
+│   └── mri_slice.h               # generated 128x128 slice
+├── python/
+│   ├── mri_phantom.py            # MRI phantom / slice loader + NumPy golden model
+│   └── render_results.py         # docs/images/mri_pipeline.png
+├── vivado/build_mri_soc.tcl      # block design, implementation, .xsa export
+├── constraints/mri_soc_pins.xdc  # board pins (clock, reset, UART)
 ├── scripts/
-│   ├── create_app.py                      # Vitis 2025.x Python API platform & app builder
-│   ├── create_platform.{ps1,tcl,bat,sh}   # XSCT-based platform creation helpers
-│   └── setup_vitis_project.{tcl,bat}      # Legacy batch/TCL Vitis setup scripts
-├── software/
-│   ├── src/cnn_soc_app_main.c             # Main bare-metal MicroBlaze C application
-│   └── templates/vitis_template_cnn_app.c # Earlier template targeting AXI BRAM base addr
-├── vitis_workspace/
-│   ├── cnn_platform/                      # Active Vitis 2025.2 Unified platform + standalone BSP
-│   ├── cnn_app_component/                 # Active CMake-based application component (main.c, lscript.ld)
-│   ├── cnn_soc_platform/                  # Earlier platform container (.spr)
-│   └── _ide/                              # Vitis workspace settings, launch.json & journal scripts
-├── .gitignore                             # Excludes Vivado caches/runs & Vitis build artifacts
-└── README.md
+│   ├── run_csim.sh               # one-command C simulation
+│   └── create_mri_app.py         # Vitis platform + application
+├── docs/images/                  # pipeline figure, Vivado block design
+└── data/                         # test slice, golden and simulated outputs (PGM)
 ```
 
 ---
 
-## Getting Started
+## Vivado block design
 
-### Prerequisites
-
-- **AMD Vivado 2025.1** (for opening/synthesizing `cnn_accelerator.xpr` and exporting `.xsa`)
-- **AMD Vitis 2025.2** (Unified IDE, for building `cnn_platform` and `cnn_app_component`)
-- **Target Hardware:** Xilinx/AMD Artix-7 FPGA board featuring `xc7a50tcpg236-1` + JTAG programmer
-- **Companion HLS IP Repository (required for Vivado rebuilds):** `AI_ACCELERATOR_CNN` placed as a sibling directory (`../AI_ACCELERATOR_CNN/`), providing:
-  - `ip_repo/conv_3x3_relu/verilog/*.v`
-  - `hls_src/axis_conv3x3_wrapper.v`
-
-### 1. Clone the Repository
-
-> [!IMPORTANT]
-> On Windows, some Vivado IP paths under `cnn_accelerator.srcs/` exceed the legacy 260-character `MAX_PATH` limit. Clone with `core.longpaths=true` enabled:
-
-```bash
-git clone -c core.longpaths=true https://github.com/anujgite10-10/cnn_accelerator.git
-cd cnn_accelerator
-```
-
-### 2. Hardware Flow (Vivado 2025.1)
-
-If you want to use the pre-built hardware right away, you can skip directly to step 3 using [`hardware_export/cnn_soc_wrapper.xsa`](hardware_export/cnn_soc_wrapper.xsa).
-
-To inspect or rebuild hardware in Vivado:
-
-1. Ensure the companion `AI_ACCELERATOR_CNN` repo is located next to this directory (`../AI_ACCELERATOR_CNN/`).
-2. Add your target board's clock and reset pin constraints (`sys_clk`, `sys_rst`) to [`axis_conv3x3_wrapper.xdc`](cnn_accelerator.srcs/constrs_1/new/axis_conv3x3_wrapper.xdc).
-3. Launch **Vivado 2025.1** and open `cnn_accelerator.xpr`.
-4. Run synthesis, implementation, bitstream generation, and hardware export in the Vivado Tcl Console:
-
-```tcl
-launch_runs synth_1 -jobs 4
-wait_on_run synth_1
-launch_runs impl_1 -to_step write_bitstream -jobs 4
-wait_on_run impl_1
-write_hw_platform -fixed -include_bit -force hardware_export/cnn_soc_wrapper.xsa
-```
-
-### 3. Software Flow (Vitis 2025.2 Unified IDE)
-
-**Option A — Open the pre-configured Vitis workspace (recommended):**
-
-1. Launch **AMD Vitis 2025.2** and open `vitis_workspace/` as your workspace.
-2. Build `cnn_platform` (standalone BSP on `microblaze_0`).
-3. Build `cnn_app_component` (uses [`lscript.ld`](vitis_workspace/cnn_app_component/src/lscript.ld), mapped to `0x0000_0050`–`0x0000_FFFF` in LMB BRAM).
-
-**Option B — Recreate workspace via Vitis Python CLI:**
-
-Update the hardcoded workspace/XSA paths inside [`scripts/create_app.py`](scripts/create_app.py) to match your local clone path, then run:
-
-```bash
-vitis -s scripts/create_app.py
-```
-
-*(Note: Several scripts in `scripts/` contain machine-specific paths such as `C:/Users/Anuj/cnn_accelerator` and `C:\AMDDesignTools\2025.2\Vitis`; update those before running outside the original development environment.)*
-
-### 4. Program & Run on Hardware
-
-1. Connect your Artix-7 FPGA board via JTAG.
-2. Either program the device with the bitstream from Vivado **Hardware Manager**, or use the Vitis launch configuration ([`launch.json`](vitis_workspace/cnn_app_component/_ide/launch.json)) which programs `cnn_soc_wrapper.bit` and downloads `cnn_app_component.elf` onto `microblaze_0`.
-
----
-
-## Current Status & Integration Notes
-
-Based on the current repository state, keep the following items in mind when building or extending the design:
-
-1. **External HLS RTL Dependency:** `cnn_accelerator.xpr` references `$PPRDIR/../AI_ACCELERATOR_CNN/ip_repo` and `$PPRDIR/../AI_ACCELERATOR_CNN/hls_src/axis_conv3x3_wrapper.v`, which live outside this repository.
-2. **AXI4-Stream Wiring in `cnn_soc.bd`:** `axis_dwidth_converter_0/M_AXIS` (96-bit) and `axis_dwidth_converter_1/S_AXIS` (96-bit) are currently unconnected (`__NOC__`), and `axis_conv3x3_wrapper_0` only exposes `s_axi_control`, `ap_clk`, `ap_rst_n`, and `interrupt` in the block design. Completing the stream port wiring between the width converters and `axis_conv3x3_wrapper_0` is required for end-to-end streaming inference.
-3. **DMA Buffer Address Space:** In `cnn_soc.bd`, `axi_dma_0` accesses `0xC000_0000`–`0xC000_1FFF` (`axi_bram_ctrl_0`, 8 KB), whereas `cnn_soc_app_main.c` currently sets `BRAM_BASEADDR` to `XPAR_XBRAM_0_BASEADDR` (`0x0`, MicroBlaze LMB local memory, which also holds the ELF code/stack/heap per `lscript.ld`). To share buffers between MicroBlaze and AXI DMA, either expose `axi_bram_ctrl_0` on the MicroBlaze AXI interconnect or adjust the DMA address space/memory sharing accordingly.
-4. **Board Constraints & UART Console:** [`axis_conv3x3_wrapper.xdc`](cnn_accelerator.srcs/constrs_1/new/axis_conv3x3_wrapper.xdc) is currently empty (no physical pin or clock constraints), and no UART IP is present in `cnn_soc.bd` (`standalone_stdout` is `None` in `bsp.yaml`). Add board pin constraints and an `axi_uartlite` (or MDM UART) peripheral before testing `xil_printf` output on physical hardware.
+<p align="center">
+  <img src="docs/images/block_design.png" alt="Vivado IP Integrator block design" width="100%"/>
+  <br/><sub>Vivado IP Integrator view of the first hardware build: MicroBlaze, AXI DMA, AXI BRAM and the conv3x3 engine on Artix-7.</sub>
+</p>
 
 ---
 
 ## Author
 
-**Anuj Gite**
-- GitHub: [@anujgite10-10](https://github.com/anujgite10-10)
+**Anuj Gite** · B.Tech EXTC, Sardar Patel Institute of Technology, Mumbai · [@anujgite10-10](https://github.com/anujgite10-10)
